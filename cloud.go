@@ -41,7 +41,9 @@ type cloud struct {
 func newCloud(token, email, password string) *cloud {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = 8
-	transport.ResponseHeaderTimeout = 6 * time.Second
+	// A slow sync POST must have time to return: unlike GETs, writes are
+	// never automatically replayed when the response is lost.
+	transport.ResponseHeaderTimeout = 20 * time.Second
 	transport.DisableCompression = true
 	return &cloud{
 		base: apiBase, token: token, email: email, password: password,
@@ -215,7 +217,8 @@ func (c *cloud) recipe(ctx context.Context, id string) (record, error) {
 }
 
 // Paprika uses one gzipped JSON object for a recipe, but a JSON array for
-// categories. Only a recipe's main image uses the second, raw JPEG part.
+// categories and planner collections. Only a recipe's main image uses the
+// second, raw JPEG part.
 func (c *cloud) upload(ctx context.Context, path string, data any, filename string, photo []byte) error {
 	var buf bytes.Buffer
 	form := multipart.NewWriter(&buf)

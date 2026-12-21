@@ -159,7 +159,7 @@ func TestCategoryEdits(t *testing.T) {
 	client := fixtureClient(t, l)
 	before := l.current.Load()
 	created := callTool(t, client, "create_category", record{"name": "Test", "parent_uid": "root"})
-	child := categoryByID(f.categories, created.str("uid"))
+	child := byID(f.categories, created.str("uid"))
 	if created["notified"] != true || child["cookbook_uid"] != "book" || child["parent_uid"] != "root" ||
 		numericValue(child["order_flag"]) != 5 || len(before.categories) != 2 {
 		t.Fatal("category creation lost hierarchy, ordering or prior snapshot")
@@ -168,7 +168,7 @@ func TestCategoryEdits(t *testing.T) {
 	f.categories[1] = maps.Clone(f.categories[1])
 	f.categories[1]["order_flag"] = 9
 	renamed := callTool(t, client, "rename_category", record{"uid": "child", "name": "Renamed"})
-	child = categoryByID(f.categories, "child")
+	child = byID(f.categories, "child")
 	if renamed["notified"] != true || child["name"] != "Renamed" || numericValue(child["order_flag"]) != 9 ||
 		child["parent_uid"] != "root" || child["cookbook_uid"] != "book" || before.categories[1]["name"] != "Child" {
 		t.Fatal("rename should change just the name on the latest record")
@@ -181,7 +181,7 @@ func TestCategoryEdits(t *testing.T) {
 	}
 	f.calls = nil
 	for _, args := range [][3]string{{"", "New", "missing"}, {"unknown", "New", ""}, {"", "  ", ""}} {
-		if _, err := l.saveCategory(t.Context(), args[0], args[1], args[2]); err == nil {
+		if _, err := l.saveCategory(t.Context(), args[0], args[1], args[2], ""); err == nil {
 			t.Fatal("invalid category accepted")
 		}
 	}
@@ -194,7 +194,7 @@ func TestUnconfirmedWritesDoNotPublish(t *testing.T) {
 	f := &editFixture{recipe: record{"uid": "r", "hash": "old", "in_trash": true}, categories: []record{{"uid": "c", "name": "Old"}}, ignoreWrite: true}
 	l := f.library(t)
 	old := l.current.Load()
-	if _, err := l.saveCategory(t.Context(), "c", "New", ""); err == nil {
+	if _, err := l.saveCategory(t.Context(), "c", "New", "", ""); err == nil {
 		t.Error("unconfirmed rename succeeded")
 	}
 	if _, err := l.write(t.Context(), recipeEdit{action: restoreRecipe, id: "r"}); err == nil {

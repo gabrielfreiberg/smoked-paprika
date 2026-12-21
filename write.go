@@ -79,7 +79,7 @@ func (s *snapshot) apply(r record, name *string, f Fields) error {
 	if f.Categories != nil {
 		valid := map[string]bool{}
 		for _, c := range s.categories {
-			valid[c.str("uid")] = true
+			valid[c.str("uid")] = c["deleted"] != true
 		}
 		for _, id := range *f.Categories {
 			if !valid[id] {
@@ -124,16 +124,22 @@ const (
 )
 
 type recipeEdit struct {
-	action recipeAction
-	id     string
-	name   *string
-	fields Fields
-	photo  []byte
+	action     recipeAction
+	id         string
+	name       *string
+	fields     Fields
+	photo      []byte
+	assignment *assignment
 }
 
 func (l *library) write(ctx context.Context, edit recipeEdit) (record, error) {
 	l.writer.Lock()
 	defer l.writer.Unlock()
+	if edit.assignment != nil || edit.fields.Categories != nil {
+		if err := l.refreshLocked(ctx, false); err != nil {
+			return nil, err
+		}
+	}
 	s, err := l.load()
 	if err != nil {
 		return nil, err
@@ -170,6 +176,13 @@ func (l *library) write(ctx context.Context, edit recipeEdit) (record, error) {
 		r["photo_hash"] = fmt.Sprintf("%X", sha256.Sum256(edit.photo))
 		r["photo_large"] = nil // no longer the thumbnail of an old gallery photo
 	case createRecipe, updateRecipe:
+		if edit.assignment != nil {
+			ids, err := s.assigned(r, *edit.assignment)
+			if err != nil {
+				return nil, err
+			}
+			edit.fields.Categories = &ids
+		}
 		if err = s.apply(r, edit.name, edit.fields); err != nil {
 			return nil, err
 		}

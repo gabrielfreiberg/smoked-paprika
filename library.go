@@ -17,14 +17,28 @@ type revision struct {
 	Photos     int64 `json:"photos"`
 	Categories int64 `json:"categories"`
 	Cookbooks  int64 `json:"cookbooks"`
+	Meals      int64 `json:"meals"`
+	MealTypes  int64 `json:"mealtypes"`
+	Menus      int64 `json:"menus"`
+	MenuItems  int64 `json:"menuitems"`
+}
+
+type planner struct {
+	Meals     []record `json:"meals"`
+	MealTypes []record `json:"mealtypes"`
+	Menus     []record `json:"menus"`
+	MenuItems []record `json:"menuitems"`
 }
 
 type snapshot struct {
+	planner
 	version                        revision
 	recipes                        map[string]record
 	categories, photos             []record
 	cookbooks, membership          []record
 	index, byRating, recent, trash []*entry
+	byRecipe                       map[string]*entry
+	schedule                       []record
 }
 
 type library struct {
@@ -35,6 +49,8 @@ type library struct {
 	writer     sync.Mutex
 	backupMu   sync.Mutex
 	lastBackup *backupJob
+	zone       *time.Location
+	weekStart  time.Weekday
 }
 
 func (l *library) load() (*snapshot, error) {
@@ -65,12 +81,47 @@ func (l *library) run(ctx context.Context, interval time.Duration) {
 func (l *library) refresh(ctx context.Context, force bool) error {
 	l.writer.Lock()
 	defer l.writer.Unlock()
+	return l.refreshLocked(ctx, force)
+}
+
+func (l *library) refreshLocked(ctx context.Context, force bool) error {
 	old := l.current.Load()
 	s := &snapshot{}
 	if err := l.cloud.get(ctx, "status", &s.version); err != nil {
 		return err
 	}
 	if !force && old != nil && old.version == s.version {
+		return nil
+	}
+	// Planner and category edits are frequent and have independent revision
+	// counters. Reuse the immutable recipe data when its sources didn't change.
+	if !force && old != nil && old.version.Recipes == s.version.Recipes && old.version.Cookbooks == s.version.Cookbooks && old.version.Photos == s.version.Photos {
+		next := *old
+		next.version = s.version
+		for _, c := range []struct {
+			path          string
+			before, after int64
+		}{
+			{"categories", old.version.Categories, s.version.Categories},
+			{"mealtypes", old.version.MealTypes, s.version.MealTypes},
+			{"meals", old.version.Meals, s.version.Meals},
+			{"menus", old.version.Menus, s.version.Menus},
+			{"menuitems", old.version.MenuItems, s.version.MenuItems},
+		} {
+			if c.before == c.after {
+				continue
+			}
+			var fresh []record // never decode into a shared slice
+			if err := l.cloud.get(ctx, c.path, &fresh); err != nil {
+				return err
+			}
+			*next.collection(c.path) = fresh
+		}
+		if err := l.checkVersion(ctx, &next); err != nil {
+			return err
+		}
+		next.buildIndex()
+		l.current.Store(&next)
 		return nil
 	}
 	var refs []record
@@ -88,6 +139,11 @@ func (l *library) refresh(ctx context.Context, force bool) error {
 	}
 	if err := l.cloud.get(ctx, "photos", &s.photos); err != nil {
 		return err
+	}
+	for _, path := range []string{"mealtypes", "meals", "menus", "menuitems"} {
+		if err := l.cloud.get(ctx, path, s.collection(path)); err != nil {
+			return err
+		}
 	}
 	s.recipes = make(map[string]record, len(refs))
 	for _, ref := range refs {

@@ -11,12 +11,20 @@ from pathlib import Path
 
 def verify(root, extract):
     catalog = json.loads((root / "library.json").read_bytes())
-    if catalog["format"] != 1:
+    if catalog["format"] not in (1, 2):
         raise ValueError("Unknown backup format")
     recipes = catalog["recipes"]
     photos = catalog["photos"]
-    if len({r["uid"] for r in recipes}) != len(recipes):
-        raise ValueError("Duplicate recipe ID")
+    groups = ["recipes", "categories", "photos", "cookbooks"]
+    if catalog["format"] == 2:
+        groups += ["mealtypes", "meals", "menus", "menuitems"]
+    for group in groups:
+        rows = catalog[group]
+        ids = {r["uid"] for r in rows}
+        if not all(ids) or len(ids) != len(rows):
+            raise ValueError(f"Invalid or duplicate ID: {group}")
+        if catalog["format"] == 2 and not isinstance(catalog["revision"][group], int):
+            raise ValueError(f"Missing revision: {group}")
     required = {("photo", p["uid"]) for p in photos}
     required.update(("recipe", r["uid"]) for r in recipes if r.get("photo") or r.get("photo_hash"))
     checked = {}
@@ -39,6 +47,9 @@ def verify(root, extract):
             raise ValueError(f"Checksum mismatch: {path}")
     if required:
         raise ValueError(f"Missing {len(required)} image references")
+    if catalog["format"] == 2:
+        print("Verified planner collections: " + ", ".join(
+            f"{len(catalog[key])} {key}" for key in groups[4:]))
     print(f"Verified {len(recipes)} recipes, {len(photos)} photo records, "
           f"{len(catalog['assets'])} image references, {len(checked)} unique files.")
 

@@ -34,6 +34,10 @@ func TestBackupCoversTrashAndGallery(t *testing.T) {
 		"cookbooks/":         []record{{"uid": "book", "name": "Test"}},
 		"recipes/cookbooks/": []record{{"recipe_uid": "r", "cookbook_uid": "book"}},
 		"photos/":            []record{photo},
+		"meals/":             []record{{"uid": "m", "name": "Test"}},
+		"mealtypes/":         []record{{"uid": "t"}},
+		"menus/":             []record{{"uid": "template"}},
+		"menuitems/":         []record{{"uid": "item", "menu_uid": "template"}},
 		"photo/p/":           record{"photo_url": signed},
 	}
 	c := newCloud("test-token", "", "")
@@ -86,6 +90,7 @@ func TestBackupCoversTrashAndGallery(t *testing.T) {
 	}
 	var a archive
 	if json.Unmarshal(data, &a) != nil || len(a.Recipes) != 1 || len(a.Assets) != 2 ||
+		a.Format != 2 || len(a.Meals) != 1 || len(a.MealTypes) != 1 || len(a.Menus) != 1 || len(a.MenuItems) != 1 || a.MenuItems[0]["menu_uid"] != "template" ||
 		len(a.Cookbooks) != 1 || len(a.Membership) != 1 || a.Membership[0]["cookbook_uid"] != "book" ||
 		a.Assets[0].File != a.Assets[1].File || strings.Contains(string(data), "Signature") {
 		t.Fatal("incomplete archive or signed URL persisted")

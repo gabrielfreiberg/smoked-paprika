@@ -33,7 +33,8 @@ func TestSyncPublishesOnlyCompleteVersions(t *testing.T) {
 			}
 		case "/sync/categories/":
 			result = []record{{"uid": "green", "name": "Salads"}}
-		case "/sync/photos/", "/sync/cookbooks/", "/sync/recipes/cookbooks/":
+		case "/sync/photos/", "/sync/cookbooks/", "/sync/recipes/cookbooks/",
+			"/sync/meals/", "/sync/mealtypes/", "/sync/menus/", "/sync/menuitems/":
 			result = []record{}
 		case "/sync/recipe/a/":
 			fetches.Add(1)

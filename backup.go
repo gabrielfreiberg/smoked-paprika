@@ -27,6 +27,7 @@ type asset struct {
 }
 
 type archive struct {
+	planner
 	Format     int       `json:"format"`
 	Created    time.Time `json:"created"`
 	Revision   revision  `json:"revision"`
@@ -160,7 +161,7 @@ func (l *library) backup(ctx context.Context) (record, error) {
 		return nil, err
 	}
 	s := l.current.Load()
-	a := archive{Format: 1, Created: time.Now().UTC(), Revision: s.version, Categories: s.categories, Photos: s.photos, Recipes: []record{}, Assets: []asset{}}
+	a := archive{Format: 2, planner: s.planner, Created: time.Now().UTC(), Revision: s.version, Categories: s.categories, Photos: s.photos, Recipes: []record{}, Assets: []asset{}}
 	a.Cookbooks, a.Membership = s.cookbooks, s.membership
 	for id, r := range s.recipes {
 		a.Recipes = append(a.Recipes, publicRecipe(r))
@@ -237,5 +238,6 @@ func (l *library) backup(ctx context.Context) (record, error) {
 	if err = os.Rename(tmp, dest); err != nil {
 		return nil, err
 	}
-	return record{"directory": dest, "recipes": len(a.Recipes), "photos": len(a.Photos), "image_references": len(a.Assets), "image_files": len(byHash)}, nil
+	return record{"directory": dest, "recipes": len(a.Recipes), "photos": len(a.Photos), "image_references": len(a.Assets), "image_files": len(byHash),
+		"meals": len(a.Meals), "mealtypes": len(a.MealTypes), "menus": len(a.Menus), "menuitems": len(a.MenuItems)}, nil
 }

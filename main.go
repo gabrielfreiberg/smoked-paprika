@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,7 +22,11 @@ import (
 
 func tool[I any](server *mcp.Server, l *library, name, description string, readOnly bool, fn func(context.Context, *snapshot, I) (record, error)) {
 	// Optional edit fields may be omitted; null is not an edit operation.
-	schema, err := jsonschema.For[I](nil)
+	schema, err := jsonschema.For[I](&jsonschema.ForOptions{
+		TypeSchemas: map[reflect.Type]*jsonschema.Schema{
+			reflect.TypeFor[scaleValue](): {AnyOf: []*jsonschema.Schema{{Type: "number"}, {Type: "string"}}},
+		},
+	})
 	if err != nil {
 		panic(err)
 	}
@@ -65,7 +70,7 @@ func serverFor(l *library) *mcp.Server {
 			if in.Limit == 0 {
 				in.Limit = 25
 			}
-			return s.list(filter{Category: in.Category, Cookbook: in.Cookbook, Limit: in.Limit, Offset: in.Offset}, trash)
+			return s.list(filter{Category: in.Category, IncludeSubcategories: in.IncludeSubcategories, Cookbook: in.Cookbook, Limit: in.Limit, Offset: in.Offset}, trash)
 		}
 	}
 	tool(s, l, "list_recipes", "List active recipes alphabetically. Pass next_offset as offset for the next page.", true, list(false))
@@ -78,20 +83,17 @@ func serverFor(l *library) *mcp.Server {
 			}
 			return record{"cookbooks": books}, nil
 		})
-	tool(s, l, "list_categories", "List categories and their parent and cookbook UIDs.", true,
-		func(_ context.Context, s *snapshot, _ struct{}) (record, error) {
-			return record{"categories": s.categories}, nil
-		})
+	categoryTools(s, l)
 	tool(s, l, "create_category", "Create one recipe category, optionally under an existing parent category.", false,
 		func(ctx context.Context, _ *snapshot, in createCategoryInput) (record, error) {
-			return l.saveCategory(ctx, "", in.Name, in.ParentUID)
+			return l.saveCategory(ctx, "", in.Name, in.ParentUID, in.CookbookUID)
 		})
 	tool(s, l, "rename_category", "Rename one category by UID, preserving its parent, cookbook and assigned recipes.", false,
 		func(ctx context.Context, _ *snapshot, in renameCategoryInput) (record, error) {
 			if !validID(in.UID) {
 				return nil, errors.New("invalid category UID")
 			}
-			return l.saveCategory(ctx, in.UID, in.Name, "")
+			return l.saveCategory(ctx, in.UID, in.Name, "", "")
 		})
 	tool(s, l, "create_recipe", "Create a new Paprika Cloud recipe. Returns its new ID.", false,
 		func(ctx context.Context, _ *snapshot, in createInput) (record, error) {
@@ -110,7 +112,8 @@ func serverFor(l *library) *mcp.Server {
 			return l.write(ctx, recipeEdit{action: restoreRecipe, id: in.ID})
 		})
 	tool(s, l, "set_recipe_photo", "Set the main photo on one active recipe. Supply exactly one of image_url or image_base64 (JPEG or PNG; 5 MiB, 16 megapixels maximum).", false, l.setRecipePhoto)
-	tool(s, l, "backup_recipes", "Save a timestamped JSON snapshot of all recipes, including trash, categories, cookbooks and photos. If running, check with status_only=true until complete.", false,
+	plannerTools(s, l)
+	tool(s, l, "backup_recipes", "Save a timestamped JSON snapshot of recipes including Trash, categories, cookbooks, photos, meals, types and menus. If running, check with status_only=true until complete.", false,
 		func(ctx context.Context, _ *snapshot, in backupInput) (record, error) {
 			return l.backupTool(ctx, in.StatusOnly)
 		})
@@ -182,6 +185,18 @@ func main() {
 		log.Fatal("PORT must be 1–65535")
 	}
 	l := &library{cloud: c, dir: env("BACKUP_DIR", "./backups"), cacheDir: env("CACHE_DIR", "./cache")}
+	l.zone, err = time.LoadLocation(env("TIMEZONE", "UTC"))
+	if err != nil {
+		log.Fatal("TIMEZONE must be an IANA time zone")
+	}
+	switch strings.ToLower(env("WEEK_START", "monday")) {
+	case "monday":
+		l.weekStart = time.Monday
+	case "sunday":
+		l.weekStart = time.Sunday
+	default:
+		log.Fatal("WEEK_START must be monday or sunday")
+	}
 	srv, err := newHTTPServer(l, env("HOST", "127.0.0.1"), port, os.Getenv("MCP_BEARER_TOKEN"))
 	if err != nil {
 		log.Fatal(err)
