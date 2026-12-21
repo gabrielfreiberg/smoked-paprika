@@ -1,0 +1,43 @@
+# Private Paprika data and recovery archives
+backups/
+cache/
+paprika-20??????T*/
+.incomplete-*/
+*.paprikarecipe
+*.paprikarecipes
+*.sqlite*
+*.tar
+*.tar.gz
+*.tgz
+
+# Local configuration and credentials
+/opencode.json
+/opencode.jsonc
+/.opencode/
+/LOCAL.md
+*.env
+.env*
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+secrets*.json
+
+# Network captures and diagnostics
+*.trace
+*.har
+*.pcap
+*.pcapng
+*.mitm
+*.log
+
+# Generated files
+/dist/
+/paprika-mcp
+/smoked-paprika
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+._*

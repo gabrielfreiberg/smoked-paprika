@@ -1,0 +1,26 @@
+[Unit]
+Description=Paprika Recipe Manager MCP
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=paprika-mcp
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/paprika-mcp
+Environment=BACKUP_DIR=/var/lib/paprika-mcp/backups
+Environment=CACHE_DIR=/var/lib/paprika-mcp/cache
+EnvironmentFile=/etc/paprika-mcp.env
+ExecStart=/usr/local/bin/paprika-mcp
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=130
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target
