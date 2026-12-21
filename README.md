@@ -2,6 +2,11 @@
 
 A single-account MCP server for Paprika Recipe Manager 4. It speaks **Streamable HTTP** at `/mcp`, directly from a Go binary. All eight operations are tools. The Linux build needs neither a running Mac nor Paprika installed on the server.
 
+> [!WARNING]
+> **Smoked Paprika is an unofficial project.** It is not affiliated with, endorsed by, or supported by Hindsight Labs LLC, the maker of Paprika.
+>
+> This server connects directly to Paprika Cloud. [Paprika’s Terms of Use, §4](https://www.paprikaapp.com/terms/) prohibit third-party access to the sync service. Using this server, even for read-only access to your own recipes, **may result in a temporary or permanent account block**.
+
 ## Install on Debian 12 amd64
 
 Use a Debian 12 host or LXC with systemd, working DNS, a current clock and outbound HTTPS. Clone this repository and run the following from its root with Go 1.25+; Debian 12's stock Go is older.
@@ -52,13 +57,15 @@ Look for `sync complete`. After changing the environment or binary, use `sudo sy
 |---|---|
 | `PAPRIKA_TOKEN` | Paprika Cloud token, **without** `Bearer `. Preferred and tested authentication method. |
 | `PAPRIKA_EMAIL`, `PAPRIKA_PASSWORD` | Alternative form login, also used on HTTP 401 if both are set. This login flow was inferred from the Mac app; live testing used a token. |
-| `MCP_BEARER_TOKEN` | Optional incoming secret. When set, clients must send `Authorization: Bearer …`. Use a different value from the Paprika token. When unset, anyone who can reach the endpoint can edit recipes. |
-| `HOST`, `PORT` | Defaults `127.0.0.1`, `8080`. Use the container's private IP for a separate reverse proxy. |
+| `MCP_BEARER_TOKEN` | **Required for non-loopback binds**, including LAN addresses, `0.0.0.0` and `::`. The server refuses to start without it on those addresses. When configured, clients must send `Authorization: Bearer …`. Generate a random secret for MCP; never reuse the Paprika token. |
+| `HOST`, `PORT` | Defaults `127.0.0.1`, `8080`. Only a loopback address (e.g. `127.0.0.1` or `::1`) allows local use without a token. |
 | `SYNC_INTERVAL` | Delay after a refresh, e.g. `90s`, `5m` (default), `1h`. |
 | `CACHE_DIR` | Default `./cache`; systemd `/var/lib/paprika-mcp/cache`. Private recipe JSON and checksum-indexed photo cache. |
 | `BACKUP_DIR` | Default `./backups`; systemd `/var/lib/paprika-mcp/backups`. Use a subdirectory of `/var/lib/paprika-mcp` with the supplied unit, or mount backup storage there with suitable write permissions. |
 
 All credentials are read from the environment. The program takes no command-line arguments. For local development, set the variables in your shell and run `go run .`. Keep custom cache and backup directories outside the repository; both contain private data.
+
+Set `MCP_BEARER_TOKEN` whenever a reverse proxy or tunnel exposes `/mcp` to other users, even if the server listens on loopback. Without a token, anyone who can reach the endpoint can read and edit your recipes.
 
 ## Connect with MCP Inspector
 

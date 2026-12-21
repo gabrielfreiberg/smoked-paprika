@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -105,6 +106,31 @@ func handler(l *library, secret string) http.Handler {
 	return http.NewCrossOriginProtection().Handler(mux)
 }
 
+func newHTTPServer(l *library, host string, port int, secret string) (*http.Server, error) {
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	if strings.TrimSpace(secret) != secret {
+		return nil, errors.New("MCP_BEARER_TOKEN must not have leading or trailing whitespace")
+	}
+	if secret == "" {
+		resolved, err := net.ResolveTCPAddr("tcp", addr)
+		if err != nil {
+			return nil, err
+		}
+		if !resolved.IP.IsLoopback() {
+			return nil, errors.New("MCP_BEARER_TOKEN is required when HOST is not a loopback address")
+		}
+		// Bind the checked IP so a second DNS lookup can't change the address.
+		addr = resolved.String()
+	}
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler(l, secret),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		IdleTimeout:       90 * time.Second,
+	}, nil
+}
+
 func env(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -129,11 +155,13 @@ func main() {
 		log.Fatal("PORT must be 1–65535")
 	}
 	l := &library{cloud: c, dir: env("BACKUP_DIR", "./backups"), cacheDir: env("CACHE_DIR", "./cache")}
+	srv, err := newHTTPServer(l, env("HOST", "127.0.0.1"), port, os.Getenv("MCP_BEARER_TOKEN"))
+	if err != nil {
+		log.Fatal(err)
+	}
 	if err := os.MkdirAll(l.cacheDir, 0700); err != nil {
 		log.Fatal(err)
 	}
-	srv := &http.Server{Addr: net.JoinHostPort(env("HOST", "127.0.0.1"), strconv.Itoa(port)), Handler: handler(l, os.Getenv("MCP_BEARER_TOKEN")),
-		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go l.run(ctx, interval)

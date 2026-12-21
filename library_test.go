@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -81,14 +82,44 @@ func TestSyncPublishesOnlyCompleteVersions(t *testing.T) {
 	}
 }
 
+func TestUnauthenticatedBind(t *testing.T) {
+	for _, host := range []string{"127.0.0.1", "127.0.0.2", "::1", "localhost"} {
+		srv, err := newHTTPServer(&library{}, host, 8080, "")
+		if err != nil {
+			t.Errorf("loopback %q: %v", host, err)
+			continue
+		}
+		addr, err := netip.ParseAddrPort(srv.Addr)
+		if err != nil || !addr.Addr().IsLoopback() || addr.Port() != 8080 {
+			t.Errorf("expected pinned loopback address for %q, got %q", host, srv.Addr)
+		}
+	}
+	for _, host := range []string{"", "0.0.0.0", "::", "192.168.1.10", "2001:db8::1", "::ffff:192.168.1.10"} {
+		for _, secret := range []string{"", " \t "} {
+			_, err := newHTTPServer(&library{}, host, 8080, secret)
+			if err == nil || !strings.Contains(err.Error(), "MCP_BEARER_TOKEN") {
+				t.Errorf("expected missing or blank token rejection for %q, got %v", host, err)
+			}
+		}
+	}
+}
+
 func TestHTTPAccess(t *testing.T) {
-	h := handler(&library{}, "secret")
 	for _, tc := range []struct {
-		key, origin string
-		status      int
+		host, secret, key, origin string
+		status                    int
 	}{
-		{"", "", 401}, {"Bearer wrong", "", 401}, {"Bearer secret", "https://other.example", 403}, {"Bearer secret", "", 200},
+		{"127.0.0.1", "", "", "", 200},
+		{"127.0.0.1", "secret", "", "", 401},
+		{"0.0.0.0", "secret", "", "", 401},
+		{"::", "secret", "Bearer wrong", "", 401},
+		{"192.168.1.10", "secret", "Bearer secret", "https://other.example", 403},
+		{"0.0.0.0", "secret", "Bearer secret", "", 200},
 	} {
+		srv, err := newHTTPServer(&library{}, tc.host, 8080, tc.secret)
+		if err != nil {
+			t.Fatal(err)
+		}
 		req := httptest.NewRequest("POST", "http://localhost/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}`))
 		req.Header.Set("Authorization", tc.key)
 		req.Header.Set("Content-Type", "application/json")
@@ -97,9 +128,9 @@ func TestHTTPAccess(t *testing.T) {
 			req.Header.Set("Origin", tc.origin)
 		}
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, req)
+		srv.Handler.ServeHTTP(w, req)
 		if w.Code != tc.status {
-			t.Errorf("status %d want %d: %s", w.Code, tc.status, w.Body.String())
+			t.Errorf("host %q: status %d want %d: %s", tc.host, w.Code, tc.status, w.Body.String())
 		}
 	}
 }
