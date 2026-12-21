@@ -34,7 +34,7 @@ type archive struct {
 	Categories []record  `json:"categories"`
 	Photos     []record  `json:"photos"`
 	Cookbooks  []record  `json:"cookbooks"`
-	Membership any       `json:"recipe_cookbooks"`
+	Membership []record  `json:"recipe_cookbooks"`
 	Assets     []asset   `json:"assets"`
 }
 
@@ -161,12 +161,7 @@ func (l *library) backup(ctx context.Context) (record, error) {
 	}
 	s := l.current.Load()
 	a := archive{Format: 1, Created: time.Now().UTC(), Revision: s.version, Categories: s.categories, Photos: s.photos, Recipes: []record{}, Assets: []asset{}}
-	if err := l.cloud.get(ctx, "cookbooks", &a.Cookbooks); err != nil {
-		return nil, err
-	}
-	if err := l.cloud.get(ctx, "recipes/cookbooks", &a.Membership); err != nil {
-		return nil, err
-	}
+	a.Cookbooks, a.Membership = s.cookbooks, s.membership
 	for id, r := range s.recipes {
 		a.Recipes = append(a.Recipes, publicRecipe(r))
 		if r.str("photo") != "" || r.str("photo_url") != "" || r.str("photo_hash") != "" {

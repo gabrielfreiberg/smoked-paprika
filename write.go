@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,7 +47,7 @@ type updateInput struct {
 }
 
 type recipeID struct {
-	ID string `json:"id" jsonschema:"Paprika recipe UID from search_recipes or list_recipes"`
+	ID string `json:"id" jsonschema:"Paprika recipe UID from search_recipes, list_recipes or list_trash"`
 }
 
 func newRecipe() record {
@@ -112,15 +113,34 @@ func (s *snapshot) apply(r record, name *string, f Fields) error {
 	return nil
 }
 
-func (l *library) write(ctx context.Context, id string, name *string, f Fields, create, trash bool) (record, error) {
+type recipeAction int
+
+const (
+	createRecipe recipeAction = iota
+	updateRecipe
+	trashRecipe
+	restoreRecipe
+	setPhoto
+)
+
+type recipeEdit struct {
+	action recipeAction
+	id     string
+	name   *string
+	fields Fields
+	photo  []byte
+}
+
+func (l *library) write(ctx context.Context, edit recipeEdit) (record, error) {
 	l.writer.Lock()
 	defer l.writer.Unlock()
 	s, err := l.load()
 	if err != nil {
 		return nil, err
 	}
+	id := edit.id
 	var r record
-	if create {
+	if edit.action == createRecipe {
 		r = newRecipe()
 		id = r.str("uid")
 	} else {
@@ -131,15 +151,30 @@ func (l *library) write(ctx context.Context, id string, name *string, f Fields, 
 		if err != nil {
 			return nil, err
 		}
-		if fresh["in_trash"] == true || fresh["deleted"] == true {
+		if fresh["deleted"] == true {
+			return nil, errors.New("recipe permanently deleted")
+		}
+		if edit.action == restoreRecipe && fresh["in_trash"] != true {
+			return nil, errors.New("recipe is not in Trash")
+		}
+		if edit.action != restoreRecipe && fresh["in_trash"] == true {
 			return nil, errors.New("recipe already trashed or deleted")
 		}
 		r = publicRecipe(fresh)
 	}
-	if trash {
-		r["in_trash"] = true
-	} else if err = s.apply(r, name, f); err != nil {
-		return nil, err
+	switch edit.action {
+	case trashRecipe, restoreRecipe:
+		r["in_trash"] = edit.action == trashRecipe
+	case setPhoto:
+		r["photo"] = strings.ToUpper(uuid.NewString()) + ".jpg"
+		r["photo_hash"] = fmt.Sprintf("%X", sha256.Sum256(edit.photo))
+		r["photo_large"] = nil // no longer the thumbnail of an old gallery photo
+	case createRecipe, updateRecipe:
+		if err = s.apply(r, edit.name, edit.fields); err != nil {
+			return nil, err
+		}
+	default:
+		return nil, errors.New("unknown recipe operation")
 	}
 	var nonce [8]byte
 	if _, err = rand.Read(nonce[:]); err != nil {
@@ -154,26 +189,37 @@ func (l *library) write(ctx context.Context, id string, name *string, f Fields, 
 	}
 	commit, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
-	saveErr := l.cloud.save(commit, r)
+	saveErr := l.cloud.upload(commit, "recipe/"+id, r, r.str("photo"), edit.photo)
 	actual, readErr := l.cloud.recipe(commit, id)
-	confirmed := readErr == nil && actual.str("hash") == r.str("hash") && actual["in_trash"] == trash
+	confirmed := readErr == nil && actual.str("hash") == r.str("hash") && actual["deleted"] != true && actual["in_trash"] == (edit.action == trashRecipe)
+	if edit.action == setPhoto {
+		confirmed = confirmed && actual.str("photo") == r.str("photo") && actual.str("photo_hash") == r.str("photo_hash")
+	}
 	if saveErr != nil && !confirmed {
 		return nil, fmt.Errorf("could not confirm write for %s: %w; check Paprika before retrying", id, saveErr)
 	}
-	notifyErr := l.cloud.notify(commit)
 	if !confirmed {
 		return nil, fmt.Errorf("Paprika accepted the request for %s but read-back did not confirm it; check before retrying", id)
 	}
+	notifyErr := l.cloud.notify(commit)
 	next := *s
 	l.cacheRecipe(actual)
 	next.recipes = maps.Clone(s.recipes)
 	next.recipes[id] = actual
 	next.buildIndex()
 	l.current.Store(&next)
-	out := record{"id": id, "name": actual["name"], "in_trash": actual["in_trash"], "notified": notifyErr == nil}
+	out := record{"id": id, "name": actual["name"], "in_trash": actual["in_trash"]}
+	if edit.action == setPhoto {
+		out["photo_hash"] = actual.str("photo_hash")
+	}
+	return writeResult(out, notifyErr), nil
+}
+
+func writeResult(out record, notifyErr error) record {
+	out["notified"] = notifyErr == nil
 	if notifyErr != nil {
 		out["warning"] = "Saved, but sync notification failed. Use Sync Now on other devices."
 		log.Printf("notify after save: %v", notifyErr)
 	}
-	return out, nil
+	return out
 }

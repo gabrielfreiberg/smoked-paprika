@@ -33,7 +33,7 @@ func TestSyncPublishesOnlyCompleteVersions(t *testing.T) {
 			}
 		case "/sync/categories/":
 			result = []record{{"uid": "green", "name": "Salads"}}
-		case "/sync/photos/":
+		case "/sync/photos/", "/sync/cookbooks/", "/sync/recipes/cookbooks/":
 			result = []record{}
 		case "/sync/recipe/a/":
 			fetches.Add(1)
@@ -68,7 +68,7 @@ func TestSyncPublishesOnlyCompleteVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, _ := l.load()
-	res, err := s.list(filter{Name: "green", Ingredient: "BASIL", Category: "salads", Limit: 1}, 0)
+	res, err := s.list(filter{Name: "green", Ingredient: "BASIL", Category: "salads", Limit: 1}, false)
 	if err != nil || res["total"] != 1 || len(s.recipes) != 2 || len(s.index) != 1 {
 		t.Fatal("incorrect search or trash filtering")
 	}

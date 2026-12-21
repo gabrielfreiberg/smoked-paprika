@@ -1,6 +1,6 @@
 # Smoked Paprika
 
-A single-account MCP server for Paprika Recipe Manager 4. It speaks **Streamable HTTP** at `/mcp`, directly from a Go binary. All eight operations are tools. The Linux build needs neither a running Mac nor Paprika installed on the server.
+A single-account MCP server for Paprika Recipe Manager 4. It exposes **14 recipe tools** over **Streamable HTTP** at `/mcp`, directly from a Go binary. The Linux build needs neither a running Mac nor Paprika installed on the server.
 
 > [!WARNING]
 > **Smoked Paprika is an unofficial project.** It is not affiliated with, endorsed by, or supported by Hindsight Labs LLC, the maker of Paprika.
@@ -95,19 +95,44 @@ npx @modelcontextprotocol/inspector@2.20.0 --cli http://127.0.0.1:8080/mcp \
 | Tool | JSON example |
 |---|---|
 | `list_categories` | `{}` |
-| `search_recipes` | `{"name":"soup","ingredient":"onion","category":"Dinner","limit":10}` |
-| `list_recipes` | `{"category":"Dinner","offset":0,"limit":25}` |
+| `list_cookbooks` | `{}` |
+| `search_recipes` | `{"query":"soup","ingredient":"onion","min_rating":4,"max_total_minutes":30,"sort":"rating"}` |
+| `list_recipes` | `{"category":"Dinner","cookbook":"Family","offset":0,"limit":25}` |
 | `get_recipe` | `{"id":"RECIPE_UID"}` |
+| `list_trash` | `{"limit":10}` |
 | `backup_recipes` | `{}` |
 | `create_recipe` | `{"name":"MCP TEST","ingredients":"1 cup water","directions":"Stir."}` |
 | `update_recipe` | `{"id":"NEW_TEST_UID","notes":"Test edit","rating":3}` |
+| `set_recipe_photo` | `{"id":"NEW_TEST_UID","image_url":"https://images.example.com/recipe.jpg"}` |
 | `delete_recipe` | `{"id":"NEW_TEST_UID"}` |
+| `restore_recipe` | `{"id":"NEW_TEST_UID"}` |
+| `create_category` | `{"name":"Soups","parent_uid":"PARENT_CATEGORY_UID"}` |
+| `rename_category` | `{"uid":"CATEGORY_UID","name":"Soups and stews"}` |
 
-Search is case-insensitive. `query` searches the name **or** ingredients; explicit filters combine with AND. Categories match by exact name or UID. Search returns up to 50 summaries (default 10); list returns up to 100 (default 25). Pass `next_offset` back as `offset`. Search and list hide Trash. Use summary `id` / full record `uid` as an opaque string. Full reads include photo metadata and exclude temporary signed download URLs.
+### Finding recipes
+
+`search_recipes` and `list_recipes` show active recipes; `list_trash` shows only recipes in Trash. All three accept `category` and `cookbook` (exact name or UID, case-insensitive), `offset` and `limit`. Pass `next_offset` back as `offset` with the same filters. Search defaults to 10 results (maximum 50); the lists default to 25 (maximum 100). Use summary `id` / full record `uid` as an opaque string. Full reads include photo metadata and exclude temporary signed download URLs.
+
+`search_recipes` combines filters with AND:
+
+- `query` matches a case-insensitive substring in **any** of name, ingredients, directions, notes, description or source. To target individual fields, use `name`, `ingredient`, `directions`, `notes`, `description` or `source`.
+- `min_rating` accepts 0–5. `favorites_only` and `pinned_only` are boolean switches.
+- `max_total_minutes`, `max_cook_minutes` and `max_prep_minutes` are inclusive, nonnegative limits. For **under** 30 minutes, use `29`. Numeric minutes take precedence, including zero. When absent, the server parses the corresponding time text, e.g. `25 mins`, `1 hr 15 min`, `1½ hours`, `1:30` or `10–15 min` (uses the longer end). Unknown times are excluded only when that time is filtered.
+- `sort` accepts `name` (alphabetical, default), `rating` (highest first) or `recent` (newest creation date first). Ties use name, then UID.
+
+Cookbooks are read-only. `list_cookbooks` returns each book's name, UID and `is_default` flag. Recipes without an explicit membership or cookbook use the default book.
+
+### Changing recipes and categories
 
 Create requires `name`; update requires `id` and at least one edit. Other editable fields are `description`, `ingredients`, `directions`, `notes`, `nutritional_info`, `servings`, `difficulty`, `prep_time`, `cook_time`, `total_time`, `source`, `source_url`, `rating` (0–5), `on_favorites`, `is_pinned`, and `categories` (array of category UIDs). Omit fields to keep them; use `""`, `false`, `0`, or `[]` to clear applicable fields. Categories replace the list.
 
-**For a live smoke test:** finish and verify `backup_recipes` first. Create `MCP TEST` once, save the returned ID, use only that ID for get/update/delete, and verify `in_trash: true`. Never select a write target by a name match. If a write times out, check the app before retrying.
+`delete_recipe` moves one recipe to Trash. Find its ID with `list_trash` and pass it to `restore_recipe`. Restore refuses active and permanently deleted records. There is no purge operation.
+
+`create_category` takes a name and optional `parent_uid`. A child inherits the parent's cookbook. `rename_category` changes the name for all recipes using that category UID. These operations are account-wide and have been tested with fixtures only. There is no category deletion tool.
+
+`set_recipe_photo` adds or replaces the main image of an active recipe. Supply **exactly one** of `image_url` (direct public HTTPS on port 443, no redirects or embedded credentials) or `image_base64` (standard base64 without a data URL prefix). JPEG and PNG inputs are limited to 5 MiB and 16 megapixels. JPEG bytes are preserved; PNGs are converted to JPEG with a white background. The uploaded JPEG must also fit in 5 MiB. The tool returns its SHA-256 as `photo_hash`. Gallery records are left intact.
+
+**For a live smoke test:** finish and verify `backup_recipes` first. Create `MCP TEST` once, save the returned ID, and use only that ID for recipe writes. Check Trash, restore, then move it back to Trash and verify `in_trash: true`. Never select a write target by a name match. If a write times out, check the app before retrying. Use fixtures for category tests.
 
 ## Claude on web and phone
 
@@ -142,7 +167,7 @@ sudo paprika-verify /var/lib/paprika-mcp/backups/paprika-TIMESTAMP
 sudo paprika-verify /var/lib/paprika-mcp/backups/paprika-TIMESTAMP --extract /root/recovered-images
 ```
 
-Copy the entire snapshot off the container for safekeeping. This is a JSON recovery archive, not a `.paprikarecipes` import. To recover a recipe, restore it directly from Paprika Trash if available; otherwise use the archived editable fields with `create_recipe`, remap category UIDs if needed, then attach the decoded images in the app. No restore operation runs automatically.
+Copy the entire snapshot off the container for safekeeping. This is a JSON recovery archive, not a `.paprikarecipes` import. To recover a recipe, use `restore_recipe` if it is still in Trash. Otherwise, use the archived editable fields with `create_recipe`, remap category UIDs if needed, set the main image with `set_recipe_photo` and attach gallery images in the app. No restore operation runs automatically.
 
 ### If a cloud photo is empty or unavailable
 

@@ -54,7 +54,15 @@ trailing slashes. Do not log bearer headers or signed photo URLs.
   minute and serving range fields, `cookbook_uid`, photo fields and `hash`.
 * `GET sync/categories/` (0x160f94) returns `uid,name,order_flag,parent_uid,
   cookbook_uid`. `GET sync/cookbooks/` returns books including `is_default`;
-  `GET sync/recipes/cookbooks/` is a separate mapping.
+  `GET sync/recipes/cookbooks/` is a separate mapping. `getCookbooks`
+  (0x160f34) and `getRecipeCookbooks` (0x16114c) both return arrays of
+  dictionaries. The observed default-only library had an empty mapping
+  and null `cookbook_uid` on recipes. There was no separate membership
+  revision in `sync/status/`. Recheck both alongside recipes and cookbooks.
+  The snapshot indexes membership rows by `recipe_uid` (or `uid`) and
+  `cookbook_uid`, falling back to the recipe and then to the default book.
+  Nonempty mappings are covered by fixtures, not a captured multi-book sync.
+  Backups retain the raw arrays from the same snapshot.
 * `GET sync/photos/` (0x16123c) returns **metadata**: `uid, recipe_uid,
   filename, order_flag, name, hash`. `GET sync/photo/{photo_uid}/`
   (0x16d1b8) returns `photo_url`. The recipe record also has a `photo_url`
@@ -75,6 +83,42 @@ trailing slashes. Do not log bearer headers or signed photo URLs.
 
 ## Changes and propagation
 
+### Categories (Mac 4.0.29, static evidence)
+
+`ApiClient.update(categories:)` (0x161464) loads `sync/categories/` at
+0x16147c and calls the collection uploader at 0x173870. The serializer
+at 0x173a88 maps each entity to JSON, appends to an array, then calls
+`dataWithJSONObject` (0x173bb4) and `Data.gzipped()` (0x173bfc).
+The form builder (0x17c868) appends `data` with filename `file` and
+MIME type `application/octet-stream`. The uploader calls Alamofire's
+`HTTPMethod.post` at 0x1740b0. Use **POST `sync/categories/`**, sending
+only the changed category in a one-element array, never the entire tree.
+
+`RecipeCategory.json` (0x3ffe88) serializes an active category's `uid`,
+`order_flag`, `name`, `parent_uid` and `cookbook_uid`, with a separate
+deleted branch. The default cookbook is represented by null. Preserve
+parent, order and cookbook on rename. Confirm with `GET sync/categories/`
+by UID, then notify. Category writes are fixture-tested only: they would
+modify account-wide data outside the dedicated recipe test.
+
+### Main recipe image (Mac 4.0.29, static evidence)
+
+`Recipe.generateThumbnailFilename` (0x59661c) creates a UUID-based `.jpg`.
+`Recipe.setThumbnailProperties(data:writtenFilename:)` (0x59944c)
+sets `photo`, calls `Data.sha256` (0x5dce54) at 0x5994a0, and sets
+`photoHash` at 0x59954c. Observed main-image hashes were uppercase hex.
+`Recipe.json` reads `photo`, `photoLarge` and `photoHash` at 0x594cec,
+0x594d58 and 0x594dd0. `photo_large` can refer to a gallery filename.
+
+For the main image, use **POST `sync/recipe/{uid}/`**, not the gallery
+endpoint. The form builder at 0x161c60 appends the normal gzip `data`
+part, then conditionally appends the thumbnail file with field name
+`photo_upload` (inline Swift string at 0x161ce8–0x161d08). The image
+part contains raw JPEG bytes. Hash those exact bytes, not the base64
+text or multipart envelope. The recipe's revision hash is independent.
+
+### Recipe edits, Trash and restoration
+
 * `ApiClient.update(recipe:thumbUrl:)` (0x1616d8) calls `Recipe.json`
   (0x59406c), serializes and gzips (0x1618d4), builds `sync/recipe/{uid}/`
   and posts multipart/form-data: `data` file named `file`, content type
@@ -88,7 +132,9 @@ trailing slashes. Do not log bearer headers or signed photo URLs.
 * `Recipe.json` has distinct paths for a `deleted` tombstone (0x5942ac)
   and a normal record with `in_trash` (0x594cd8). The latter remains
   readable in the cloud index and has `ZINTRASH=1` locally. Use the latter
-  only. Do not issue HTTP DELETE, purge, or delete photo records.
+  only. Restoration uses the same recipe POST with `in_trash=false` and
+  a new revision after confirming a fresh, non-deleted Trash record.
+  Do not issue HTTP DELETE, purge, or delete photo records.
 * `ApiClient.postNotify()` (0x16288c) invokes POST `sync/notify/` with
   nil parameters after changes. Other clients check revisions and fetch
   changed hashes. `SyncManager` also has a socket and a periodic timer;
@@ -103,7 +149,7 @@ index. The multipart recipe and notify pattern is similar.
 
 ## Live validation
 
-All eight tools succeeded through MCP Inspector over Streamable HTTP on
+The original eight tools succeeded through MCP Inspector over Streamable HTTP on
 Debian 12 under systemd. Tools reported loading until the initial sync
 completed. A warm startup rechecked the cloud manifest before serving data.
 
@@ -120,3 +166,13 @@ made three successful HTTP requests consistent with status → recipe manifest
 edit and finally `ZINTRASH=1`, `ZISSYNCED=1`. The cloud detail remained
 readable with `in_trash=true`; search hid it. All pre-existing cloud hashes
 matched the backup after the test.
+
+After the recipe extensions, Inspector discovered 14 tools. With a new
+verified backup, a new `MCP TEST` UID was used for combined search filters,
+two distinct base64 PNG inputs (add and replace the main image), Trash,
+restore, and a final move to Trash. The Mac automatically downloaded both
+JPEG versions. For each, the SHA-256 hashes of the cloud download and
+the Mac file matched `photo_hash`. Both the Mac and the cloud reflected
+the Trash transitions. Pre-existing recipe hashes and category records
+matched the pre-test backup. URL input validation and category writes
+were exercised against fixtures only.

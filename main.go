@@ -56,33 +56,60 @@ func serverFor(l *library) *mcp.Server {
 			if in.Limit > 50 {
 				return nil, errors.New("search limit is 1–50")
 			}
-			return s.list(in, 0)
+			return s.list(in, false)
 		})
 	tool(s, l, "get_recipe", "Get a full recipe by ID, including photo metadata. The uid field is the recipe ID.", true,
 		func(_ context.Context, s *snapshot, in recipeID) (record, error) { return s.full(in.ID) })
-	tool(s, l, "list_recipes", "List active recipes alphabetically. Pass next_offset as offset for the next page.", true,
-		func(_ context.Context, s *snapshot, in page) (record, error) {
+	list := func(trash bool) func(context.Context, *snapshot, page) (record, error) {
+		return func(_ context.Context, s *snapshot, in page) (record, error) {
 			if in.Limit == 0 {
 				in.Limit = 25
 			}
-			return s.list(filter{Category: in.Category, Limit: in.Limit}, in.Offset)
+			return s.list(filter{Category: in.Category, Cookbook: in.Cookbook, Limit: in.Limit, Offset: in.Offset}, trash)
+		}
+	}
+	tool(s, l, "list_recipes", "List active recipes alphabetically. Pass next_offset as offset for the next page.", true, list(false))
+	tool(s, l, "list_trash", "List only recipes in Trash, with IDs for restore_recipe. Pass next_offset as offset for the next page.", true, list(true))
+	tool(s, l, "list_cookbooks", "List cookbook names, UIDs and the default flag for recipe filters.", true,
+		func(_ context.Context, s *snapshot, _ struct{}) (record, error) {
+			books := make([]record, 0, len(s.cookbooks))
+			for _, b := range s.cookbooks {
+				books = append(books, record{"uid": b["uid"], "name": b["name"], "is_default": b["is_default"]})
+			}
+			return record{"cookbooks": books}, nil
 		})
 	tool(s, l, "list_categories", "List categories and their parent and cookbook UIDs.", true,
 		func(_ context.Context, s *snapshot, _ struct{}) (record, error) {
 			return record{"categories": s.categories}, nil
 		})
+	tool(s, l, "create_category", "Create one recipe category, optionally under an existing parent category.", false,
+		func(ctx context.Context, _ *snapshot, in createCategoryInput) (record, error) {
+			return l.saveCategory(ctx, "", in.Name, in.ParentUID)
+		})
+	tool(s, l, "rename_category", "Rename one category by UID, preserving its parent, cookbook and assigned recipes.", false,
+		func(ctx context.Context, _ *snapshot, in renameCategoryInput) (record, error) {
+			if !validID(in.UID) {
+				return nil, errors.New("invalid category UID")
+			}
+			return l.saveCategory(ctx, in.UID, in.Name, "")
+		})
 	tool(s, l, "create_recipe", "Create a new Paprika Cloud recipe. Returns its new ID.", false,
 		func(ctx context.Context, _ *snapshot, in createInput) (record, error) {
-			return l.write(ctx, "", &in.Name, in.Fields, true, false)
+			return l.write(ctx, recipeEdit{action: createRecipe, name: &in.Name, fields: in.Fields})
 		})
 	tool(s, l, "update_recipe", "Edit one active recipe by ID. Only supplied fields change; categories replaces the entire category list.", false,
 		func(ctx context.Context, _ *snapshot, in updateInput) (record, error) {
-			return l.write(ctx, in.ID, in.Name, in.Fields, false, false)
+			return l.write(ctx, recipeEdit{action: updateRecipe, id: in.ID, name: in.Name, fields: in.Fields})
 		})
-	tool(s, l, "delete_recipe", "Move one recipe to Paprika Trash. It can be restored in the app.", false,
+	tool(s, l, "delete_recipe", "Move one recipe to Paprika Trash. Undo with restore_recipe.", false,
 		func(ctx context.Context, _ *snapshot, in recipeID) (record, error) {
-			return l.write(ctx, in.ID, nil, Fields{}, false, true)
+			return l.write(ctx, recipeEdit{action: trashRecipe, id: in.ID})
 		})
+	tool(s, l, "restore_recipe", "Restore one recipe from Paprika Trash using its ID from list_trash.", false,
+		func(ctx context.Context, _ *snapshot, in recipeID) (record, error) {
+			return l.write(ctx, recipeEdit{action: restoreRecipe, id: in.ID})
+		})
+	tool(s, l, "set_recipe_photo", "Set the main photo on one active recipe. Supply exactly one of image_url or image_base64 (JPEG or PNG; 5 MiB, 16 megapixels maximum).", false, l.setRecipePhoto)
 	tool(s, l, "backup_recipes", "Save a timestamped JSON snapshot of all recipes, including trash, categories, cookbooks and photos. If running, check with status_only=true until complete.", false,
 		func(ctx context.Context, _ *snapshot, in backupInput) (record, error) {
 			return l.backupTool(ctx, in.StatusOnly)
@@ -93,7 +120,7 @@ func serverFor(l *library) *mcp.Server {
 func handler(l *library, secret string) http.Handler {
 	server := serverFor(l)
 	stream := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
-		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 2 << 20})
+		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 8 << 20}) // includes base64 expansion
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
 		if secret != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+secret)) != 1 {

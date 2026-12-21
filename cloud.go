@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"sync"
@@ -213,7 +214,9 @@ func (c *cloud) recipe(ctx context.Context, id string) (record, error) {
 	return r, nil
 }
 
-func (c *cloud) save(ctx context.Context, r record) error {
+// Paprika uses one gzipped JSON object for a recipe, but a JSON array for
+// categories. Only a recipe's main image uses the second, raw JPEG part.
+func (c *cloud) upload(ctx context.Context, path string, data any, filename string, photo []byte) error {
 	var buf bytes.Buffer
 	form := multipart.NewWriter(&buf)
 	part, err := form.CreateFormFile("data", "file")
@@ -221,16 +224,29 @@ func (c *cloud) save(ctx context.Context, r record) error {
 		return err
 	}
 	z := gzip.NewWriter(part)
-	if err = json.NewEncoder(z).Encode(r); err != nil {
+	if err = json.NewEncoder(z).Encode(data); err != nil {
 		return err
 	}
 	if err = z.Close(); err != nil {
 		return err
 	}
+	if photo != nil {
+		// filename is generated locally, never copied from a supplied URL.
+		imagePart, err := form.CreatePart(textproto.MIMEHeader{
+			"Content-Disposition": {fmt.Sprintf(`form-data; name="photo_upload"; filename="%s"`, filename)},
+			"Content-Type":        {"image/jpeg"},
+		})
+		if err != nil {
+			return err
+		}
+		if _, err = imagePart.Write(photo); err != nil {
+			return err
+		}
+	}
 	if err = form.Close(); err != nil {
 		return err
 	}
-	return c.api(ctx, "POST", "recipe/"+r.str("uid"), form.FormDataContentType(), buf.Bytes(), nil)
+	return c.api(ctx, "POST", path, form.FormDataContentType(), buf.Bytes(), nil)
 }
 
 func (c *cloud) notify(ctx context.Context) error {

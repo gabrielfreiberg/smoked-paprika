@@ -31,8 +31,8 @@ func TestBackupCoversTrashAndGallery(t *testing.T) {
 		"recipes/":           []record{{"uid": "r", "hash": "a"}},
 		"recipe/r/":          main,
 		"categories/":        []record{},
-		"cookbooks/":         []record{},
-		"recipes/cookbooks/": []record{},
+		"cookbooks/":         []record{{"uid": "book", "name": "Test"}},
+		"recipes/cookbooks/": []record{{"recipe_uid": "r", "cookbook_uid": "book"}},
 		"photos/":            []record{photo},
 		"photo/p/":           record{"photo_url": signed},
 	}
@@ -86,6 +86,7 @@ func TestBackupCoversTrashAndGallery(t *testing.T) {
 	}
 	var a archive
 	if json.Unmarshal(data, &a) != nil || len(a.Recipes) != 1 || len(a.Assets) != 2 ||
+		len(a.Cookbooks) != 1 || len(a.Membership) != 1 || a.Membership[0]["cookbook_uid"] != "book" ||
 		a.Assets[0].File != a.Assets[1].File || strings.Contains(string(data), "Signature") {
 		t.Fatal("incomplete archive or signed URL persisted")
 	}

@@ -5,8 +5,6 @@ import (
 	"errors"
 	"log"
 	"maps"
-	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,42 +19,12 @@ type revision struct {
 	Cookbooks  int64 `json:"cookbooks"`
 }
 
-type entry struct {
-	id, name, ingredients string
-	categories            []string
-}
-
 type snapshot struct {
-	version            revision
-	recipes            map[string]record
-	categories, photos []record
-	index              []entry
-}
-
-// Only called before publication. Published records (including nested slices)
-// are immutable; readers never contend with cloud downloads.
-func (s *snapshot) buildIndex() {
-	s.index = make([]entry, 0, len(s.recipes))
-	for id, r := range s.recipes {
-		if r["in_trash"] == true || r["deleted"] == true {
-			continue
-		}
-		e := entry{id: id, name: strings.ToLower(r.str("name")), ingredients: strings.ToLower(r.str("ingredients"))}
-		cats, _ := r["categories"].([]any)
-		for _, v := range cats {
-			if uid, ok := v.(string); ok {
-				e.categories = append(e.categories, uid)
-			}
-		}
-		s.index = append(s.index, e)
-	}
-	sort.Slice(s.index, func(i, j int) bool {
-		a, b := s.index[i], s.index[j]
-		if a.name == b.name {
-			return a.id < b.id
-		}
-		return a.name < b.name
-	})
+	version                        revision
+	recipes                        map[string]record
+	categories, photos             []record
+	cookbooks, membership          []record
+	index, byRating, recent, trash []*entry
 }
 
 type library struct {
@@ -110,6 +78,12 @@ func (l *library) refresh(ctx context.Context, force bool) error {
 		return err
 	}
 	if err := l.cloud.get(ctx, "categories", &s.categories); err != nil {
+		return err
+	}
+	if err := l.cloud.get(ctx, "cookbooks", &s.cookbooks); err != nil {
+		return err
+	}
+	if err := l.cloud.get(ctx, "recipes/cookbooks", &s.membership); err != nil {
 		return err
 	}
 	if err := l.cloud.get(ctx, "photos", &s.photos); err != nil {
@@ -173,7 +147,7 @@ func (l *library) refresh(ctx context.Context, force bool) error {
 	}
 	s.buildIndex()
 	l.current.Store(s)
-	log.Printf("sync complete: %d recipes, %d in trash, %d photos", len(s.recipes), len(s.recipes)-len(s.index), len(s.photos))
+	log.Printf("sync complete: %d recipes, %d in trash, %d photos", len(s.recipes), len(s.trash), len(s.photos))
 	return nil
 }
 
@@ -192,67 +166,6 @@ func publicRecipe(r record) record {
 	out := maps.Clone(r)
 	delete(out, "photo_url") // transient signed credential
 	return out
-}
-
-type filter struct {
-	Query      string `json:"query,omitempty" jsonschema:"Text in name OR ingredients"`
-	Name       string `json:"name,omitempty" jsonschema:"Substring of the recipe name"`
-	Ingredient string `json:"ingredient,omitempty" jsonschema:"Substring of the ingredients"`
-	Category   string `json:"category,omitempty" jsonschema:"Exact category name or UID"`
-	Limit      int    `json:"limit,omitempty" jsonschema:"Maximum results (default 10, maximum 50)"`
-}
-
-type page struct {
-	Category string `json:"category,omitempty" jsonschema:"Exact category name or UID"`
-	Offset   int    `json:"offset,omitempty" jsonschema:"Zero-based starting offset"`
-	Limit    int    `json:"limit,omitempty" jsonschema:"Maximum results (default 25, maximum 100)"`
-}
-
-func (s *snapshot) list(f filter, offset int) (record, error) {
-	if offset < 0 || f.Limit < 1 || f.Limit > 100 {
-		return nil, errors.New("offset must be nonnegative and limit must be 1–100")
-	}
-	lower := func(v string) string { return strings.ToLower(strings.TrimSpace(v)) }
-	q, name, ingredient := lower(f.Query), lower(f.Name), lower(f.Ingredient)
-	cat := strings.TrimSpace(f.Category)
-	categories := map[string]string{}
-	matches := map[string]bool{}
-	for _, c := range s.categories {
-		uid := c.str("uid")
-		categories[uid] = c.str("name")
-		if strings.EqualFold(cat, uid) || strings.EqualFold(cat, c.str("name")) {
-			matches[uid] = true
-		}
-	}
-	results := []record{}
-	total := 0
-	for _, e := range s.index {
-		if !strings.Contains(e.name, name) || !strings.Contains(e.ingredients, ingredient) ||
-			(!strings.Contains(e.name, q) && !strings.Contains(e.ingredients, q)) {
-			continue
-		}
-		ok := cat == ""
-		names := []string{}
-		for _, id := range e.categories {
-			ok = ok || matches[id]
-			if n := categories[id]; n != "" {
-				names = append(names, n)
-			}
-		}
-		if !ok {
-			continue
-		}
-		if total >= offset && len(results) < f.Limit {
-			r := s.recipes[e.id]
-			results = append(results, record{"id": e.id, "name": r["name"], "categories": names, "rating": r["rating"]})
-		}
-		total++
-	}
-	out := record{"recipes": results, "total": total, "offset": offset}
-	if offset+len(results) < total {
-		out["next_offset"] = offset + len(results)
-	}
-	return out, nil
 }
 
 func (s *snapshot) full(id string) (record, error) {
